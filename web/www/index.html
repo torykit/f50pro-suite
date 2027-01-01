@@ -441,6 +441,7 @@ body.modal-open { overflow: hidden; }
 #cell-speed-site { max-width: 50%; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 .cell-speed-source select, .cell-speed-actions select { flex: 1.25; min-width: 0; color: var(--text-1); font-size: 12px; padding: 0 9px; cursor: pointer; }
 .cell-speed-actions button { flex: 1; white-space: nowrap; }
+#cell-speed-link { margin: -3px 0 10px; font-size: 12px; overflow-wrap: anywhere; }
 #cell-speed-note { margin: 8px 0 0; font-size: 11.5px; font-variant-numeric: tabular-nums; }
 #cell-speed-progress { margin-top: 10px; }
 @media (max-width: 400px) {
@@ -1035,10 +1036,11 @@ body.modal-open { overflow: hidden; }
           <div class="card-head">
             <div class="card-title" id="cell-speed-title">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 18a10 10 0 1 1 18 0H3ZM12 14l5-6"/><circle cx="12" cy="14" r="1.6"/></svg>
-              蜂窝网络测速
+              <span id="cell-speed-heading">网络测速</span>
             </div>
-            <span class="chip blue" id="cell-speed-site">蜂窝直连</span>
+            <span class="chip blue" id="cell-speed-site">自动选站</span>
           </div>
+          <p class="muted" id="cell-speed-link">自动跟随当前上网出口</p>
           <div class="cell-speed-values">
             <div class="well">
               <div class="stat-k"><svg viewBox="0 0 16 16" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v11m-5-5 5 5 5-5"/></svg>下载 Mbps</div>
@@ -1059,7 +1061,7 @@ body.modal-open { overflow: hidden; }
           <label class="cell-speed-source" for="cell-speed-target">
             测速站
             <select class="well" id="cell-speed-target">
-              <option value="auto">自动选择 · 同运营商优先</option>
+              <option value="auto" id="cell-speed-auto">自动选择</option>
               <option value="ct">中国电信</option>
               <option value="cm">中国移动</option>
               <option value="cu">中国联通</option>
@@ -1073,7 +1075,7 @@ body.modal-open { overflow: hidden; }
             </select>
             <button class="btn btn-primary" type="button" id="btn-cell-speed">开始测速</button>
           </div>
-          <p class="muted" id="cell-speed-note" role="status">由 F50 直接测速，使用当前 SIM 卡流量。</p>
+          <p class="muted" id="cell-speed-note" role="status">由 F50 通过当前上网出口测速。</p>
         </section>
       </div>
 
@@ -2862,6 +2864,8 @@ async function fetchLiveSnapshot(fast = false) {
     snap.wifiLEDEffect = "solid"; snap.netLEDEffect = "solid";
   }
   if (rep) {
+    snap.speedRoute = JSON.stringify([rep.default_route?.dev, rep.default_route?.via, rep.route_mode,
+      rep.sta?.connected, rep.sta?.ssid, rep.sta?.band, snap.activeCard]);
     if (rep.route_mode && ROUTE_LABEL[rep.route_mode]) snap.routeMode = rep.route_mode;
     if (rep.sta) { snap.repeaterConnected = !!rep.sta.connected; snap.repeaterSSID = rep.sta.ssid || ""; snap.repeaterIP = rep.sta.ip || ""; }
     if (rep.ap && rep.ap.ssid) snap.apSSID = rep.ap.ssid;
@@ -3197,16 +3201,21 @@ function renderAll() {
 }
 
 /* Only an explicit button press can start a test. Reopening the tab just reads status. */
-const cellSpeed = { result: {}, pending: "", stopId: "", timer: null, host: "", error: "", failures: 0 };
+const cellSpeed = { result: {}, pending: "", stopId: "", timer: null, host: "", error: "", route: "", failures: 0 };
 
 function renderCellSpeed() {
   const { result: r, pending, error } = cellSpeed;
   const active = !!r.running;
+  const link = r.current, wifi = link?.kind === "wifi", offline = link?.kind === "none";
+  $("cell-speed-heading").textContent = wifi ? "Wi-Fi 中继测速" : offline || !r.phase ? "网络测速" : "蜂窝网络测速";
+  $("cell-speed-link").textContent = wifi ? ["当前出口", link.ssid, link.band].filter(Boolean).join(" · ") :
+    offline || !r.phase ? "自动跟随当前上网出口" : "当前出口 · 蜂窝网络 · 使用 SIM 卡流量";
+  $("cell-speed-auto").textContent = wifi ? "自动选择 · 低延迟优先" : "自动选择 · 同运营商优先";
   for (const key of ["download", "upload", "latency"]) {
     $("cell-speed-" + key).textContent = Number.isFinite(r[key]) ? r[key].toFixed(key === "latency" ? 1 : 2) : "—";
   }
   const btn = $("btn-cell-speed");
-  btn.disabled = active ? pending === "stop" || !!cellSpeed.stopId : !!pending;
+  btn.disabled = active ? pending === "stop" || !!cellSpeed.stopId : !!pending || offline;
   btn.className = "btn " + (active ? "btn-danger" : "btn-primary");
   btn.textContent = pending === "start" ? "正在启动…" : pending === "stop" || cellSpeed.stopId ? "正在停止…" :
     active ? "停止测速" : r.phase === "done" ? "重新测速" : "开始测速";
@@ -3214,7 +3223,7 @@ function renderCellSpeed() {
   $("cell-speed-target").disabled = active || btn.disabled;
   if (active && r.mode) $("cell-speed-mode").value = r.mode;
   if (active && r.target) $("cell-speed-target").value = r.target;
-  $("cell-speed-site").textContent = r.station || (r.phase === "selecting" ? "正在选站" : "蜂窝直连");
+  $("cell-speed-site").textContent = r.station || (r.phase === "selecting" ? "正在选站" : "自动跟随");
   $("cell-speed-site").title = r.host || "";
   const pct = Math.min(100, Math.max(0, Number(r.progress) || 0));
   $("cell-speed-progress").classList.toggle("hidden", !active);
@@ -3230,11 +3239,11 @@ function renderCellSpeed() {
     message = at.toLocaleDateString() === new Date().toLocaleDateString() ? stamp + " 测速完成" : at.toLocaleDateString() + " " + stamp;
   }
   const traffic = Number.isFinite(r.traffic_mb) ? "接口流量约 " + r.traffic_mb.toFixed(1) + " MB" : "";
-  note.textContent = error || (message ? [message, r.carrier, r.band, traffic].filter(Boolean).join(" · ") :
-    "由 F50 直接测速，使用当前 SIM 卡流量。");
+  note.textContent = error || (message ? [message, wifi ? "" : r.carrier, wifi ? "" : r.band, traffic].filter(Boolean).join(" · ") :
+    (wifi ? "由 F50 通过中继测速，出口改变时自动停止。" : "由 F50 通过当前 SIM 卡测速。"));
 }
 
-async function cellSpeedRequest(method = "status") {
+async function cellSpeedRequest(method = "status", expected = cellSpeed.result.current?.key) {
   if (app.mode !== "live" || cellSpeed.pending) return;
   const host = cleanHost();
   if (cellSpeed.host !== host) {
@@ -3244,12 +3253,16 @@ async function cellSpeedRequest(method = "status") {
     cellSpeed.failures = 0;
     if (method === "stop") method = "status";
   }
+  if (method === "status" && cellSpeed.route !== app.snap.speedRoute && !cellSpeed.result.running) {
+    cellSpeed.result = {};
+  }
+  cellSpeed.route = app.snap.speedRoute;
   clearTimeout(cellSpeed.timer);
   cellSpeed.pending = method;
   cellSpeed.error = "";
   renderCellSpeed();
   const params = method === "start" ? {
-    mode: $("cell-speed-mode").value, target: $("cell-speed-target").value || "auto"
+    mode: $("cell-speed-mode").value, target: $("cell-speed-target").value || "auto", expected
   } :
     method === "stop" ? { id: cellSpeed.result.id } : {};
   try {
@@ -3286,8 +3299,11 @@ function toggleCellSpeed() {
   }
   if (cellSpeed.pending) return;
   if (cellSpeed.result.running) return cellSpeedRequest("stop");
+  const link = cellSpeed.result.current;
+  if (link?.kind === "none") return;
   if ($("cell-speed-mode").value === "standard") {
-    askConfirm("开始标准测速？", "将使用当前 SIM 卡约 40 MB 流量。测速期间其他设备的上网速度可能暂时下降。", () => cellSpeedRequest("start"));
+    const source = link?.kind === "wifi" ? "Wi-Fi 中继" : "当前 SIM 卡";
+    askConfirm("开始标准测速？", `将使用${source}约 40 MB 流量，出口改变时停止。测速期间其他设备的上网速度可能暂时下降。`, () => cellSpeedRequest("start", link?.key));
   } else {
     return cellSpeedRequest("start");
   }
@@ -4402,7 +4418,8 @@ async function pollOnce(fast = true) {
     await fetchLiveSnapshot(fast);
     const wasRec = app.mode === "reconnecting";
     app.failStreak = 0; app.mode = "live"; renderAll();
-    if (wasRec && app.activeTab === "network" && app.netSubTab === "wan") cellSpeedRequest();
+    if (app.activeTab === "network" && app.netSubTab === "wan" &&
+        (wasRec || cellSpeed.route !== app.snap.speedRoute || cellSpeed.result.current?.kind === "none")) cellSpeedRequest();
     if (wasRec) { drawWaveFrame(0); refreshMihomoProxies(); showToast("已重新连上 F50 Pro", "ok"); }
   } catch (e) {
     if (e && e.code === "AUTH") { app.mode = "auth_required"; renderAll(); return; }

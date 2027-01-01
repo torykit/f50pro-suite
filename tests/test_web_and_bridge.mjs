@@ -836,3 +836,31 @@ test("Missing optional speed service does not invalidate the router session", as
   assert.match(elements.get("cell-speed-note").textContent, /未安装测速服务或当前账号无权限/);
   assert.equal(vm.runInContext("app.sid", ctx), "existing");
 });
+
+test("Relay follows the current route and keeps the confirmed route across a switch", async () => {
+  const sent = [];
+  const wifi = {kind:"wifi", ssid:"Example", band:"2.4 GHz", key:"wifi-A"};
+  let result = {phase:"idle", running:false, current:wifi};
+  const {ctx, elements} = createWebSandbox(async (_, init) => {
+    sent.push(JSON.parse(init.body).params.slice(2));
+    return {ok:true, json:async () => ({result:[0,result]})};
+  });
+  vm.runInContext('app.mode="live"; app.sid="session"; app.snap.speedRoute="wifi";', ctx);
+  await ctx.cellSpeedRequest();
+  const field = id => elements.get("cell-speed-" + id);
+  assert.equal(field("heading").textContent, "Wi-Fi 中继测速");
+  assert.match(field("link").textContent, /Example.*2.4 GHz/);
+  assert.match(field("auto").textContent, /低延迟/);
+  field("mode").value = "standard";
+  ctx.toggleCellSpeed();
+  assert.match(elements.get("confirm-desc").textContent, /Wi-Fi 中继.*40 MB/);
+  assert.doesNotMatch(elements.get("confirm-desc").textContent, /SIM/);
+  vm.runInContext('app.snap.speedRoute="cell"',ctx);
+  result = {phase:"idle", running:false, current:{kind:"cell", key:"cell-B"}};
+  await ctx.cellSpeedRequest();
+  assert.equal(field("heading").textContent, "蜂窝网络测速");
+  assert.equal(field("download").textContent, "—");
+  assert.ok(sent.every(([method])=>method==="status"));
+  await vm.runInContext("app.confirmAction()",ctx);
+  assert.equal(sent.at(-1)[1].expected, "wifi-A");
+});

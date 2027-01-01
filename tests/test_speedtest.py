@@ -26,11 +26,12 @@ class TestCellularSpeed(unittest.TestCase):
         self.addCleanup(run.stop)
 
     def test_status_and_invalid_start_never_launch(self):
-        with patch.object(speed.subprocess, "Popen") as launch:
+        link = ("sipa_eth8", "1")
+        with patch.object(speed, "endpoint", return_value=link), patch.object(speed.subprocess, "Popen") as launch:
             self.assertEqual(speed.rpc("status", {})["phase"], "idle")
             with self.assertRaises(speed.TestError):
                 speed.rpc("start", {"mode": "other"})
-            speed.save({"running": True, "phase": "download"})
+            speed.save({"running": True, "phase": "download", "current": speed.uplink(link)})
             self.assertEqual(speed.rpc("status", {})["phase"], "error")
             launch.assert_not_called()
 
@@ -49,8 +50,9 @@ class TestCellularSpeed(unittest.TestCase):
         cellular = "sipa_eth8 00000000 0 0001 0 0 10 00000000\n"
         relay = "wlan0 00000000 0 0003 0 0 5 00000000\n"
         with patch.object(Path, "read_text", return_value="header\n" + cellular + relay):
-            with self.assertRaises(speed.TestError):
-                speed.endpoint()
+            self.assertEqual(speed.endpoint(), ("wlan0", ""))
+        with patch.object(Path, "read_text", side_effect=["header\n" + cellular + relay.replace("5 ", "50 "), "1"]):
+            self.assertEqual(speed.endpoint()[0], "sipa_eth8")
         with patch.object(Path, "read_text", side_effect=["header\n" + cellular, "1"]):
             self.assertEqual(speed.endpoint(), ("sipa_eth8", "1"))
         with patch.object(speed, "endpoint", return_value=("sipa_eth0", "0")):
@@ -137,7 +139,7 @@ class TestCellularSpeed(unittest.TestCase):
         with patch.object(speed.subprocess, "Popen") as popen:
             speed.request("sipa_eth0", site, 0, "random500x500.jpg", 505544)
             args = popen.call_args.args[0]
-            self.assertIn("sipa_eth0", args)
+            self.assertIn("if!sipa_eth0", args)
             self.assertIn("speed.cloudflare.com:443:" + site.ips[0], args)
             self.assertTrue(args[-1].startswith("https://speed.cloudflare.com/__down?bytes=505544&"))
             self.assertNotIn("-k", args)
@@ -152,3 +154,46 @@ class TestCellularSpeed(unittest.TestCase):
             else:
                 with self.assertRaises(speed.TestError):
                     speed.decode(proc, site, 0, "upload", 64)
+
+    def test_wifi_result_is_scoped_to_ssid_and_band(self):
+        link = ("phy0-sta0", "")
+        def status(ssid, freq):
+            info = f"Connected\n\tSSID: {ssid}\n\tfreq: {freq}.0\n".encode()
+            with patch.object(speed.subprocess, "check_output", return_value=info):
+                return speed.rpc("status", {})
+        with patch.object(speed, "endpoint", return_value=link):
+            speed.save({"device":"sipa_eth8", "slot":"1", "phase":"done", "download":9.08})
+            curr = status("Example", 2462)
+            self.assertEqual(curr["phase"], "idle")
+            self.assertNotIn("download", curr)
+            self.assertEqual(curr["current"]["band"], "2.4 GHz")
+            speed.save(dict(curr, phase="done", download=50))
+            self.assertEqual(status("Example", 2462)["download"], 50)
+            self.assertNotIn("download", status("Other", 2462))
+            self.assertNotIn("download", status("Example", 5200))
+            self.assertEqual(status(r"\xe7\xbd\x91", 5200)["current"]["ssid"], "网")
+        with patch.object(speed, "endpoint", return_value=("sipa_eth0", "0")):
+            self.assertNotIn("download", speed.rpc("status", {}))
+
+    def test_wifi_confirmation_cannot_spend_sim_data(self):
+        with patch.object(speed, "endpoint", return_value=("sipa_eth8", "1")), \
+                patch.object(speed.subprocess, "Popen") as launch:
+            result = speed.rpc("start", {"mode":"standard", "expected":"phy0-sta0:5 GHz:abcd"})
+            self.assertEqual(result["phase"], "error")
+            self.assertEqual(result["current"]["kind"], "cell")
+            launch.assert_not_called()
+            with self.assertRaises(speed.TestError):
+                speed.check({"id":"active"}, ("phy0-sta0", ""))
+
+    def test_wifi_never_uses_modem_metadata(self):
+        link = ("phy0-sta0", "")
+        state = dict(id="wifi", mode="quick", current={"kind":"wifi", "ssid":"Example", "band":"5 GHz"})
+        with patch.object(speed, "operator", side_effect=AssertionError), \
+                patch.object(speed, "band", side_effect=AssertionError), \
+                patch.object(speed, "check"), patch.object(speed, "counter", return_value=0), \
+                patch.object(speed, "select_site", return_value=(speed.SITES[0],12.2)) as choose, \
+                patch.object(speed, "probe_once", return_value=13.1), \
+                patch.object(speed, "transfer", return_value=0.3):
+            speed.measure(state, link)
+            choose.assert_called_once_with(state, link, "")
+        self.assertEqual((state["phase"],state["carrier"],state["band"]), ("done","","5 GHz"))
