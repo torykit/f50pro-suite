@@ -781,3 +781,58 @@ test("loadSMS adapts mu300dash peer/preview/status fields and loads full text vi
   assert.deepEqual(sms[2], { id: "103", sender: "未知号码", body: "无号码且拉取失败预览", dateText: "2026-12-27 10:06", unread: false });
   assert.deepEqual(sms[3], { id: "104", sender: "10010", body: "传统固件完整正文", dateText: "2026-12-27 10:07", unread: true });
 });
+
+test("Cellular test reads status without traffic, confirms large tests and cancels by job ID", async () => {
+  const calls = [];
+  let result = { phase: "idle", running: false };
+  const { ctx, elements } = createWebSandbox(async (_, init) => {
+    const [, obj, method, params] = JSON.parse(init.body).params;
+    calls.push([obj, method, params]);
+    return { ok: true, json: async () => ({ result: [0, result] }) };
+  });
+  vm.runInContext('app.mode="live"; app.sid="sid";', ctx);
+  const el = id => elements.get("cell-speed-" + id);
+  await ctx.cellSpeedRequest();
+  assert.deepEqual(calls, [["f50pro-speed", "status", {}]]);
+  el("mode").value = "quick";
+  result = { phase: "download", running: true, id: "abc", mode: "quick", progress: 24, latency: 12 };
+  await ctx.toggleCellSpeed();
+  assert.deepEqual(calls.at(-1), ["f50pro-speed", "start", {mode: "quick", target: "auto"}]);
+  assert.equal(elements.get("btn-cell-speed").textContent, "停止测速");
+  assert.equal(el("fill").style.width, "24%");
+  assert.equal(el("mode").disabled, true);
+  const poll = ctx.cellSpeedRequest();
+  ctx.toggleCellSpeed();
+  await poll;
+  assert.deepEqual(calls.at(-1), ["f50pro-speed", "stop", {id: "abc"}]);
+  result = { phase: "cancelled", running: false };
+  await ctx.cellSpeedRequest();
+  assert.equal(el("mode").disabled, false);
+  assert.match(el("note").textContent, /已停止/);
+  el("mode").value = "standard";
+  el("target").value = "cu";
+  ctx.toggleCellSpeed();
+  assert.equal(calls.at(-1)[1], "status");
+  assert.match(elements.get("confirm-desc").textContent, /40 MB/);
+  result = { phase: "done", running: false, mode: "standard", finished: Date.now()/1000,
+    station: "北京联通", carrier: "中国电信", host: "example.org", download: 32.9951, upload: 1.2, latency: 29.77, band: "n78", traffic_mb: 37.12 };
+  await vm.runInContext("app.confirmAction()", ctx);
+  assert.deepEqual(calls.at(-1), ["f50pro-speed", "start", {mode: "standard", target: "cu"}]);
+  assert.equal(el("site").textContent, "北京联通");
+  assert.equal(el("site").title, "example.org");
+  assert.match(el("note").textContent, /中国电信/);
+  assert.equal(el("download").textContent, "33.00");
+  assert.equal(el("upload").textContent, "1.20");
+  assert.equal(el("latency").textContent, "29.8");
+  assert.match(el("note").textContent, /测速完成.*n78.*37.1 MB/);
+  assert.equal(elements.get("btn-cell-speed").textContent, "重新测速");
+});
+
+test("Missing optional speed service does not invalidate the router session", async () => {
+  const { ctx, elements } = createWebSandbox(async () => ({ok: true, json: async () => ({result:[6]})}));
+  vm.runInContext('app.mode="live"; app.sid="existing";', ctx);
+  await ctx.cellSpeedRequest();
+  assert.ok(elements.get("card-cell-speed").classList.contains("hidden"));
+  assert.match(elements.get("cell-speed-note").textContent, /未安装测速服务或当前账号无权限/);
+  assert.equal(vm.runInContext("app.sid", ctx), "existing");
+});
