@@ -782,6 +782,39 @@ test("loadSMS adapts mu300dash peer/preview/status fields and loads full text vi
   assert.deepEqual(sms[3], { id: "104", sender: "10010", body: "传统固件完整正文", dateText: "2026-12-27 10:07", unread: true });
 });
 
+test("Speed card defaults to collapsed and keeps its disclosure state during polling", async () => {
+  const card = webHtml.match(/<details\b([^>]*id="card-cell-speed"[^>]*)>([\s\S]*?)<\/details>/);
+  assert.ok(card);
+  assert.doesNotMatch(card[1], /\bopen\b/);
+  assert.match(card[2], /^\s*<summary[^>]*>[\s\S]*id="cell-speed-summary"[\s\S]*<\/summary>[\s\S]*id="btn-cell-speed"/);
+  const calls = [];
+  let result = {phase:"idle", current:{kind:"wifi"}, running:false};
+  const {ctx, elements} = createWebSandbox(async (_, init) => {
+    calls.push(JSON.parse(init.body).params[2]);
+    return {ok:true, json:async () => ({result:[0,result]})};
+  });
+  vm.runInContext('app.mode="live";app.sid="session";app.host="192.168.77.1"',ctx);
+  await ctx.cellSpeedRequest();
+  const panel = elements.get("card-cell-speed");
+  const summary = elements.get("cell-speed-summary");
+  assert.equal(panel.open,false);
+  assert.equal(summary.textContent,"展开测速");
+  panel.open = true;
+  result = {...result, phase:"download", running:true, progress:26};
+  await ctx.cellSpeedRequest();
+  assert.equal(panel.open,true);
+  panel.open = false;
+  result.progress = 71;
+  await ctx.cellSpeedRequest();
+  assert.equal(summary.textContent,"测速中 71%");
+  result = {...result, phase:"done", running:false, download:42, finished:Date.now()/1000};
+  await ctx.cellSpeedRequest();
+  assert.equal(panel.open,false);
+  assert.equal(summary.textContent,"查看结果");
+  assert.equal(elements.get("cell-speed-download").textContent,"42.00");
+  assert.deepEqual(calls,["status","status","status","status"]);
+});
+
 test("Cellular test reads status without traffic, confirms large tests and cancels by job ID", async () => {
   const calls = [];
   let result = { phase: "idle", running: false };

@@ -3,6 +3,7 @@ import SwiftUI
 struct UplinkSpeedCard: View {
     let store: F50Store
     @Environment(\.scenePhase) private var scenePhase
+    @State private var expanded = false
     @State private var report: UplinkSpeed?
     @State private var errorText: String?
     @State private var mode = "quick"
@@ -25,48 +26,31 @@ struct UplinkSpeedCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "speedometer").foregroundStyle(.blue)
-                Text(link?.title ?? "网络测速").font(.subheadline.bold())
-                Spacer(minLength: 0)
-                if let station = report?.station {
-                    Text(station).font(.caption.bold()).foregroundStyle(.blue)
-                        .padding(.horizontal, 9).padding(.vertical, 4)
-                        .background(.blue.opacity(0.12), in: Capsule())
+            Button { expanded.toggle() } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "speedometer").foregroundStyle(.blue)
+                    Text(link?.title ?? "网络测速").font(.subheadline.bold())
+                    Spacer(minLength: 0)
+                    if !expanded {
+                        Text(summary).font(.caption.monospacedDigit())
+                            .foregroundStyle(active ? Color.blue : Color.secondary)
+                    } else if let station = report?.station {
+                        Text(station).font(.caption.bold()).foregroundStyle(.blue)
+                            .lineLimit(1)
+                            .padding(.horizontal, 9).padding(.vertical, 4)
+                            .background(.blue.opacity(0.12), in: Capsule())
+                    }
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.bold()).foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                 }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
-            if !connected {
-                Button("连接 F50 Pro 后测速") { store.showConnectSheet = true }
-                    .nativeGlassButton()
-            } else if let report, let link = report.current {
-                Text(link.description)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(2).textSelection(.enabled)
-                HStack(spacing: 6) {
-                    metric("下载", "arrow.down", .blue, report.download)
-                    metric("上传", "arrow.up", .green, report.upload)
-                    metric("延迟", "waveform.path.ecg", .purple, report.latency, latency: true)
-                }
-                if active {
-                    ProgressView(value: Double(report.progress ?? 0), total: 100)
-                }
-                controls
-                Text(errorText ?? report.statusText)
-                    .font(.caption).monospacedDigit()
-                    .foregroundStyle(errorText != nil || report.phase == "error" ? Color.red : Color.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if let errorText {
-                HStack {
-                    Text(errorText).font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("重试") { refresh += 1 }.nativeGlassButton()
-                }
-            } else {
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Text("正在读取上网出口…").font(.caption).foregroundStyle(.secondary)
-                }
-            }
+            .buttonStyle(.plain)
+            .padding(.vertical, -12)
+            .accessibilityValue(expanded ? "已展开" : "已收起")
+            if expanded { details }
         }
         .padding(14)
         .liquidGlassRounded(22)
@@ -80,6 +64,48 @@ struct UplinkSpeedCard: View {
         } message: {
             let via = confirmedLink?.isWiFi == true ? "Wi-Fi 中继" : "当前 SIM 卡"
             Text("将通过\(via)使用约 40 MB 流量。出口改变时自动停止。")
+        }
+    }
+
+    private var summary: String {
+        if active { return "测速中 \(min(100, max(0, report?.progress ?? 0)))%" }
+        if report?.phase == "done" { return "查看结果" }
+        return "展开测速"
+    }
+
+    @ViewBuilder
+    private var details: some View {
+        if !connected {
+            Button("连接 F50 Pro 后测速") { store.showConnectSheet = true }
+                .nativeGlassButton()
+        } else if let report, let link = report.current {
+            Text(link.description)
+                .font(.caption).foregroundStyle(.secondary)
+                .lineLimit(2).textSelection(.enabled)
+            HStack(spacing: 6) {
+                metric("下载", "arrow.down", .blue, report.download)
+                metric("上传", "arrow.up", .green, report.upload)
+                metric("延迟", "waveform.path.ecg", .purple, report.latency, latency: true)
+            }
+            if active {
+                ProgressView(value: Double(report.progress ?? 0), total: 100)
+            }
+            controls
+            Text(errorText ?? report.statusText)
+                .font(.caption).monospacedDigit()
+                .foregroundStyle(errorText != nil || report.phase == "error" ? Color.red : Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } else if let errorText {
+            HStack {
+                Text(errorText).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("重试") { refresh += 1 }.nativeGlassButton()
+            }
+        } else {
+            HStack {
+                ProgressView().controlSize(.small)
+                Text("正在读取上网出口…").font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 
